@@ -1,19 +1,19 @@
-// Load environment variables (.env) using Node.js native support
+const path = require("path");
+const fs = require("fs");
+
+// Load environment variables (.env) from backend/.env regardless of working directory
 try {
-    process.loadEnvFile();
+    process.loadEnvFile(path.join(__dirname, ".env"));
 } catch (error) {
-    // .env file might be missing in production or handled via env vars
+    try {
+        process.loadEnvFile();
+    } catch (e2) {}
 }
 
 const express = require("express");
 const cors = require("cors");
-const path = require("path");
-const fs = require("fs");
 const connectDB = require("./config/db");
 const { notFound, errorHandler } = require("./middleware/errorMiddleware");
-
-// Connect to MongoDB
-connectDB();
 
 const app = express();
 
@@ -116,11 +116,22 @@ app.use(errorHandler);
 const PORT = process.env.PORT || 5000;
 
 let server;
-if (process.env.NODE_ENV !== "test") {
-    server = app.listen(PORT, () => {
-        console.log(`🚀 Server running on port ${PORT}`);
-        console.log(`🔌 API accessible at http://localhost:${PORT}/api`);
-    });
-}
+
+const startServer = async () => {
+    // Connect to database before starting to listen
+    await connectDB();
+
+    if (process.env.NODE_ENV !== "test") {
+        server = app.listen(PORT, () => {
+            console.log(`\n=======================================================`);
+            console.log(`🚀 LocalBizConnect-II Server running on port ${PORT}`);
+            console.log(`🔌 API URL:      http://localhost:${PORT}/api`);
+            console.log(`💻 Frontend App: http://localhost:${PORT}`);
+            console.log(`=======================================================\n`);
+        });
+    }
+};
+
+startServer();
 
 module.exports = { app, server };

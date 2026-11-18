@@ -7,10 +7,14 @@ const Product = require("../models/Product");
 const Review = require("../models/Review");
 const demoStore = require("./demoStore");
 
+const path = require("path");
+
 try {
-    process.loadEnvFile();
+    process.loadEnvFile(path.join(__dirname, "../.env"));
 } catch (e) {
-    // env already loaded or production
+    try {
+        process.loadEnvFile();
+    } catch (e2) {}
 }
 
 const seedDatabase = async () => {

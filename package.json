@@ -1,0 +1,24 @@
+{
+  "name": "localbizconnect-ii",
+  "version": "1.0.0",
+  "description": "LocalBizConnect-II - Full Stack Hyperlocal Business Marketplace",
+  "scripts": {
+    "start": "node backend/server.js",
+    "dev": "node backend/server.js",
+    "server": "npm --prefix backend run dev",
+    "client": "npm --prefix frontend run dev",
+    "seed": "npm --prefix backend run seed",
+    "test": "npm --prefix backend test",
+    "build": "npm --prefix frontend run build"
+  },
+  "keywords": [
+    "marketplace",
+    "localbizconnect",
+    "express",
+    "mongodb",
+    "react",
+    "vite"
+  ],
+  "author": "",
+  "license": "ISC"
+}
