@@ -6,8 +6,10 @@ const demoStore = require("../data/demoStore");
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 
-// Helper to attach review aggregates (avg rating, review count) in MongoDB mode
+// Helper to attach review aggregates (avg rating, review count) in MongoDB mode using aggregation pipeline
 const getReviewStatsMap = async (businessIds) => {
+    if (!businessIds || businessIds.length === 0) return {};
+
     const stats = await Review.aggregate([
         { $match: { business: { $in: businessIds } } },
         {
@@ -29,41 +31,70 @@ const getReviewStatsMap = async (businessIds) => {
     return statsMap;
 };
 
-// @desc    Get all businesses with search and category filtering
+// @desc    Get all businesses with search, category/city filtering, and pagination
 // @route   GET /api/businesses
 // @access  Public
 const getBusinesses = async (req, res, next) => {
     try {
-        const { category, search, owner } = req.query;
+        const { category, city, search, owner, sort } = req.query;
+        const page = parseInt(req.query.page) || 1;
+        const limit = parseInt(req.query.limit) || 9;
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
+        // ── IN-MEMORY FALLBACK ────────────────────────────────
         if (!isDbConnected()) {
-            const businesses = demoStore.getBusinesses({ category, search, owner });
+            let businesses = demoStore.getBusinesses({ category, search, owner });
+            if (city) {
+                businesses = businesses.filter((b) => (b.city || "").toLowerCase().includes(city.toLowerCase()));
+            }
+            const totalCount = businesses.length;
+            const startIndex = (page - 1) * limit;
+            const paginated = businesses.slice(startIndex, startIndex + limit);
+
             return res.status(200).json({
-                count: businesses.length,
-                businesses
+                count: paginated.length,
+                totalCount,
+                page,
+                pages: Math.ceil(totalCount / limit) || 1,
+                businesses: paginated
             });
         }
 
         // ── MONGODB MODE ───────────────────────────────────────
         const query = {};
 
-        if (category && category !== "All") {
-            query.category = category;
+        if (category && category !== "All" && category.trim() !== "") {
+            query.category = category.trim();
         }
 
-        if (search && search.trim() !== "") {
-            const regex = new RegExp(search.trim(), "i");
-            query.$or = [{ name: regex }, { description: regex }, { address: regex }];
+        if (city && city.trim() !== "") {
+            query.city = { $regex: city.trim(), $options: "i" };
         }
 
         if (owner) {
             query.owner = owner;
         }
 
+        if (search && search.trim() !== "") {
+            const q = search.trim();
+            query.$or = [
+                { name: { $regex: q, $options: "i" } },
+                { description: { $regex: q, $options: "i" } },
+                { address: { $regex: q, $options: "i" } },
+                { city: { $regex: q, $options: "i" } }
+            ];
+        }
+
+        // Sorting
+        let sortOption = { createdAt: -1 };
+        if (sort === "name") sortOption = { name: 1 };
+        if (sort === "oldest") sortOption = { createdAt: 1 };
+
+        const totalCount = await Business.countDocuments(query);
         const businesses = await Business.find(query)
-            .populate("owner", "name email")
-            .sort({ createdAt: -1 });
+            .populate("owner", "name email phone")
+            .sort(sortOption)
+            .skip((page - 1) * limit)
+            .limit(limit);
 
         const businessIds = businesses.map((b) => b._id);
         const statsMap = await getReviewStatsMap(businessIds);
@@ -76,8 +107,16 @@ const getBusinesses = async (req, res, next) => {
             return obj;
         });
 
+        // Optional sort by rating in memory if requested
+        if (sort === "rating") {
+            businessesWithStats.sort((a, b) => (b.averageRating || 0) - (a.averageRating || 0));
+        }
+
         return res.status(200).json({
             count: businessesWithStats.length,
+            totalCount,
+            page,
+            pages: Math.ceil(totalCount / limit) || 1,
             businesses: businessesWithStats
         });
     } catch (error) {
@@ -90,7 +129,6 @@ const getBusinesses = async (req, res, next) => {
 // @access  Private (seller/admin)
 const getMyBusinesses = async (req, res, next) => {
     try {
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
             const businesses = demoStore.getBusinesses({ owner: req.user.userId });
             return res.status(200).json({
@@ -99,19 +137,30 @@ const getMyBusinesses = async (req, res, next) => {
             });
         }
 
-        // ── MONGODB MODE ───────────────────────────────────────
-        const businesses = await Business.find({ owner: req.user.userId })
-            .populate("owner", "name email")
+        const query = req.user.role === "admin" ? {} : { owner: req.user.userId };
+        const businesses = await Business.find(query)
+            .populate("owner", "name email phone")
             .sort({ createdAt: -1 });
 
         const businessIds = businesses.map((b) => b._id);
         const statsMap = await getReviewStatsMap(businessIds);
+
+        // Also fetch product counts per business using MongoDB aggregation
+        const productCounts = await Product.aggregate([
+            { $match: { business: { $in: businessIds } } },
+            { $group: { _id: "$business", count: { $sum: 1 } } }
+        ]);
+        const productCountMap = {};
+        productCounts.forEach((p) => {
+            productCountMap[p._id.toString()] = p.count;
+        });
 
         const businessesWithStats = businesses.map((b) => {
             const obj = b.toObject();
             const stat = statsMap[b._id.toString()] || { averageRating: 0, reviewCount: 0 };
             obj.averageRating = stat.averageRating;
             obj.reviewCount = stat.reviewCount;
+            obj.productCount = productCountMap[b._id.toString()] || 0;
             return obj;
         });
 
@@ -124,58 +173,40 @@ const getMyBusinesses = async (req, res, next) => {
     }
 };
 
-// @desc    Get single business by ID
+// @desc    Get single business by ID with populated owner, products, and reviews
 // @route   GET /api/businesses/:id
 // @access  Public
 const getBusinessById = async (req, res, next) => {
     try {
         const { id } = req.params;
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
             const business = demoStore.getBusinessById(id);
             if (!business) {
                 return res.status(404).json({ message: "Business not found" });
             }
-            return res.status(200).json({ business });
+            return res.status(200).json(business);
         }
 
-        // ── MONGODB MODE ───────────────────────────────────────
-        if (!mongoose.Types.ObjectId.isValid(id)) {
-            return res.status(400).json({ message: "Invalid business ID format" });
-        }
-
-        const business = await Business.findById(id).populate("owner", "name email");
-
+        const business = await Business.findById(id).populate("owner", "name email phone");
         if (!business) {
             return res.status(404).json({ message: "Business not found" });
         }
 
-        const reviews = await Review.find({ business: id })
-            .populate("user", "name email")
-            .sort({ createdAt: -1 });
+        // Parallel fetch for products, reviews with customer names, and aggregated stats
+        const [products, reviews, reviewStats] = await Promise.all([
+            Product.find({ business: id }).sort({ createdAt: -1 }),
+            Review.find({ business: id }).populate("user", "name email").sort({ createdAt: -1 }),
+            Review.getAverageRating(id)
+        ]);
 
-        const products = await Product.find({ business: id }).sort({ createdAt: -1 });
+        const result = business.toObject();
+        result.products = products;
+        result.reviews = reviews;
+        result.averageRating = reviewStats.averageRating;
+        result.reviewCount = reviewStats.reviewCount;
 
-        const reviewCount = reviews.length;
-        const averageRating =
-            reviewCount > 0
-                ? Number(
-                      (
-                          reviews.reduce((sum, r) => sum + r.rating, 0) / reviewCount
-                      ).toFixed(1)
-                  )
-                : 0;
-
-        const businessObj = business.toObject();
-        businessObj.averageRating = averageRating;
-        businessObj.reviewCount = reviewCount;
-        businessObj.reviews = reviews;
-        businessObj.products = products;
-
-        return res.status(200).json({
-            business: businessObj
-        });
+        return res.status(200).json(result);
     } catch (error) {
         next(error);
     }
@@ -183,71 +214,61 @@ const getBusinessById = async (req, res, next) => {
 
 // @desc    Create a new business
 // @route   POST /api/businesses
-// @access  Private (seller/admin only)
+// @access  Private (seller/admin)
 const createBusiness = async (req, res, next) => {
     try {
-        const { name, description, category, address, phone, email, image } = req.body;
+        const { name, description, category, address, city, phone, email, image } = req.body;
 
-        // Validation
         if (!name || !description || !category || !address || !phone || !email) {
             return res.status(400).json({
                 message: "Please provide all required fields: name, description, category, address, phone, email"
             });
         }
 
-        const validCategories = [
-            "Food",
-            "Medicine",
-            "Carpenter",
-            "Plumber",
-            "Electrician",
-            "Grocery"
-        ];
-
+        const validCategories = ["Food", "Medicine", "Carpenter", "Plumber", "Electrician", "Grocery"];
         if (!validCategories.includes(category)) {
             return res.status(400).json({
                 message: `Category must be one of: ${validCategories.join(", ")}`
             });
         }
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
-            const business = demoStore.createBusiness({
-                name,
-                description,
+            const newBiz = demoStore.createBusiness({
+                name: name.trim(),
+                description: description.trim(),
                 category,
-                address,
-                phone,
-                email,
-                image,
+                address: address.trim(),
+                city: city ? city.trim() : "Downtown",
+                phone: phone.trim(),
+                email: email.trim().toLowerCase(),
+                image: image || "",
                 owner: req.user.userId
             });
-
             return res.status(201).json({
                 message: "Business created successfully",
-                business
+                business: newBiz
             });
         }
 
-        // ── MONGODB MODE ───────────────────────────────────────
         const business = new Business({
             name: name.trim(),
             description: description.trim(),
             category,
             address: address.trim(),
+            city: city ? city.trim() : "Downtown",
             phone: phone.trim(),
             email: email.trim().toLowerCase(),
+            image: image || "",
             owner: req.user.userId,
-            image: image && image.trim() !== "" ? image.trim() : ""
+            status: "active"
         });
 
         await business.save();
-
-        const populated = await Business.findById(business._id).populate("owner", "name email");
+        await business.populate("owner", "name email phone");
 
         return res.status(201).json({
             message: "Business created successfully",
-            business: populated
+            business
         });
     } catch (error) {
         next(error);
@@ -256,99 +277,51 @@ const createBusiness = async (req, res, next) => {
 
 // @desc    Update a business
 // @route   PUT /api/businesses/:id
-// @access  Private (owner/admin only)
+// @access  Private (owner seller or admin only)
 const updateBusiness = async (req, res, next) => {
     try {
         const { id } = req.params;
+        const { name, description, category, address, city, phone, email, image, status } = req.body;
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
-            const business = demoStore.getBusinessById(id);
-            if (!business) {
-                return res.status(404).json({ message: "Business not found" });
+            const updated = demoStore.updateBusiness(id, req.body, req.user);
+            if (!updated) {
+                return res.status(404).json({ message: "Business not found or unauthorized" });
             }
-
-            const ownerId = business.owner ? (business.owner._id || business.owner).toString() : "";
-            if (ownerId !== req.user.userId && req.user.role !== "admin") {
-                return res.status(403).json({
-                    message: "Not authorized to update this business. You do not own it."
-                });
-            }
-
-            const { name, description, category, address, phone, email, image } = req.body;
-            const updates = {};
-            if (category) {
-                const validCategories = ["Food", "Medicine", "Carpenter", "Plumber", "Electrician", "Grocery"];
-                if (!validCategories.includes(category)) {
-                    return res.status(400).json({ message: `Category must be one of: ${validCategories.join(", ")}` });
-                }
-                updates.category = category;
-            }
-            if (name) updates.name = name.trim();
-            if (description) updates.description = description.trim();
-            if (address) updates.address = address.trim();
-            if (phone) updates.phone = phone.trim();
-            if (email) updates.email = email.trim().toLowerCase();
-            if (image !== undefined) updates.image = image.trim();
-
-            const updated = demoStore.updateBusiness(id, updates);
             return res.status(200).json({
                 message: "Business updated successfully",
                 business: updated
             });
         }
 
-        // ── MONGODB MODE ───────────────────────────────────────
-        if (!mongoose.Types.ObjectId.isValid(id)) {
-            return res.status(400).json({ message: "Invalid business ID format" });
-        }
-
         const business = await Business.findById(id);
-
         if (!business) {
             return res.status(404).json({ message: "Business not found" });
         }
 
-        // Authorization check: owner or admin only
-        if (business.owner.toString() !== req.user.userId && req.user.role !== "admin") {
+        // Ownership enforcement (Seller can only update their own business, Admin can update any)
+        if (business.owner.toString() !== req.user.userId.toString() && req.user.role !== "admin") {
             return res.status(403).json({
-                message: "Not authorized to update this business. You do not own it."
+                message: "Access denied. You can only update your own businesses."
             });
-        }
-
-        const { name, description, category, address, phone, email, image } = req.body;
-
-        if (category) {
-            const validCategories = [
-                "Food",
-                "Medicine",
-                "Carpenter",
-                "Plumber",
-                "Electrician",
-                "Grocery"
-            ];
-            if (!validCategories.includes(category)) {
-                return res.status(400).json({
-                    message: `Category must be one of: ${validCategories.join(", ")}`
-                });
-            }
-            business.category = category;
         }
 
         if (name) business.name = name.trim();
         if (description) business.description = description.trim();
+        if (category) business.category = category;
         if (address) business.address = address.trim();
+        if (city) business.city = city.trim();
         if (phone) business.phone = phone.trim();
         if (email) business.email = email.trim().toLowerCase();
-        if (image !== undefined) business.image = image.trim();
+        if (image !== undefined) business.image = image;
+        if (status) business.status = status;
 
         await business.save();
-
-        const updated = await Business.findById(business._id).populate("owner", "name email");
+        await business.populate("owner", "name email phone");
 
         return res.status(200).json({
             message: "Business updated successfully",
-            business: updated
+            business
         });
     } catch (error) {
         next(error);
@@ -357,57 +330,39 @@ const updateBusiness = async (req, res, next) => {
 
 // @desc    Delete a business
 // @route   DELETE /api/businesses/:id
-// @access  Private (owner/admin only)
+// @access  Private (owner seller or admin only)
 const deleteBusiness = async (req, res, next) => {
     try {
         const { id } = req.params;
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
-            const business = demoStore.getBusinessById(id);
-            if (!business) {
-                return res.status(404).json({ message: "Business not found" });
+            const success = demoStore.deleteBusiness(id, req.user);
+            if (!success) {
+                return res.status(404).json({ message: "Business not found or unauthorized" });
             }
-
-            const ownerId = business.owner ? (business.owner._id || business.owner).toString() : "";
-            if (ownerId !== req.user.userId && req.user.role !== "admin") {
-                return res.status(403).json({
-                    message: "Not authorized to delete this business. You do not own it."
-                });
-            }
-
-            demoStore.deleteBusiness(id);
-            return res.status(200).json({
-                message: "Business and all associated products and reviews deleted successfully"
-            });
-        }
-
-        // ── MONGODB MODE ───────────────────────────────────────
-        if (!mongoose.Types.ObjectId.isValid(id)) {
-            return res.status(400).json({ message: "Invalid business ID format" });
+            return res.status(200).json({ message: "Business deleted successfully" });
         }
 
         const business = await Business.findById(id);
-
         if (!business) {
             return res.status(404).json({ message: "Business not found" });
         }
 
-        // Authorization check: owner or admin only
-        if (business.owner.toString() !== req.user.userId && req.user.role !== "admin") {
+        // Ownership enforcement
+        if (business.owner.toString() !== req.user.userId.toString() && req.user.role !== "admin") {
             return res.status(403).json({
-                message: "Not authorized to delete this business. You do not own it."
+                message: "Access denied. You can only delete your own businesses."
             });
         }
 
-        // Cascade delete products and reviews associated with this business
-        await Product.deleteMany({ business: id });
-        await Review.deleteMany({ business: id });
-        await Business.findByIdAndDelete(id);
+        // Cascade delete products and reviews for this business
+        await Promise.all([
+            Business.findByIdAndDelete(id),
+            Product.deleteMany({ business: id }),
+            Review.deleteMany({ business: id })
+        ]);
 
-        return res.status(200).json({
-            message: "Business and all associated products and reviews deleted successfully"
-        });
+        return res.status(200).json({ message: "Business and related data deleted successfully" });
     } catch (error) {
         next(error);
     }

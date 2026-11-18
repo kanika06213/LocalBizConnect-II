@@ -809,6 +809,9 @@ const populateBusiness = (businessId) => {
 
 const demoStore = {
     // ── USERS ────────────────────────────────────────────────
+    getAllUsers: () => [...users],
+    getAllReviews: () => [...reviews],
+
     findUserByEmail: (email) => {
         if (!email) return null;
         return users.find((u) => u.email.toLowerCase() === email.toLowerCase().trim()) || null;

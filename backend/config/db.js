@@ -1,28 +1,61 @@
 const mongoose = require("mongoose");
 
-// @desc  Connect to MongoDB Atlas
-// @usage Call connectDB() in server.js
+// Database connection lifecycle and connection string management
 const connectDB = async () => {
-    const uri = process.env.MONGO_URI;
+    // Support MONGODB_URI, MONGO_URI, or local fallback
+    const uri =
+        process.env.MONGODB_URI ||
+        process.env.MONGO_URI ||
+        "mongodb://127.0.0.1:27017/localbizconnect";
 
-    if (!uri || uri === "your_mongodb_connection_string" || uri.trim() === "") {
-        console.warn("\n====================================================================");
-        console.warn("⚠️  [MongoDB Warning] MONGO_URI is NOT configured in backend/.env!");
-        console.warn("To enable full database functionality:");
-        console.warn("1. Open backend/.env");
-        console.warn("2. Replace 'your_mongodb_connection_string' with your MongoDB Atlas URI");
-        console.warn("   Example: mongodb+srv://<user>:<password>@cluster0.mongodb.net/localbizconnect");
-        console.warn("====================================================================\n");
-        return null;
-    }
+    // If still set to a dummy placeholder, use the local development database
+    const connectionUri =
+        uri === "your_mongodb_connection_string" || !uri.trim()
+            ? "mongodb://127.0.0.1:27017/localbizconnect"
+            : uri.trim();
 
     try {
-        const conn = await mongoose.connect(uri);
-        console.log(`✅ MongoDB Connected: ${conn.connection.host}`);
+        console.log(`📡 Connecting to MongoDB at ${connectionUri.replace(/\/\/([^:]+):([^@]+)@/, "//$1:****@")}...`);
+
+        const conn = await mongoose.connect(connectionUri, {
+            serverSelectionTimeoutMS: 5000 // fail fast if server not running
+        });
+
+        console.log(`✅ [MongoDB Connected] Host: ${conn.connection.host}, Database: ${conn.connection.name}`);
+
+        // Register lifecycle event listeners
+        mongoose.connection.on("error", (err) => {
+            console.error(`❌ [MongoDB Error] ${err.message}`);
+        });
+
+        mongoose.connection.on("disconnected", () => {
+            console.warn("⚠️  [MongoDB Disconnected] Lost connection to database.");
+        });
+
+        mongoose.connection.on("reconnected", () => {
+            console.log("🔄 [MongoDB Reconnected] Reconnected to database.");
+        });
+
+        // Graceful process shutdown handling
+        const gracefulShutdown = async (signal) => {
+            console.log(`\n🛑 Received ${signal}. Closing MongoDB connection gracefully...`);
+            try {
+                await mongoose.connection.close(false);
+                console.log("🔒 MongoDB connection closed.");
+                process.exit(0);
+            } catch (err) {
+                console.error("Error during graceful MongoDB shutdown:", err);
+                process.exit(1);
+            }
+        };
+
+        process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+        process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+
         return conn;
     } catch (error) {
-        console.error(`❌ MongoDB connection error: ${error.message}`);
-        console.warn("Please verify your MONGO_URI credentials and network access in backend/.env.");
+        console.error(`❌ [MongoDB Connection Failed] ${error.message}`);
+        // If MongoDB server is offline, return null so controllers/server know DB state
         return null;
     }
 };

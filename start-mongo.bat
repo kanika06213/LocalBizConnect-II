@@ -1,0 +1,3 @@
+@echo off
+echo Starting MongoDB Community Server (v7.0.14)...
+"C:\mongodb\MongoDB\Server\7.0\bin\mongod.exe" --dbpath "C:\mongodb\data\db"

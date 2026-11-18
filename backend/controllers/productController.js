@@ -5,51 +5,75 @@ const demoStore = require("../data/demoStore");
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 
-// @desc    Get all products (with optional type/category/search filter)
+// @desc    Get all products with search, category/type filter, and pagination
 // @route   GET /api/products
 // @access  Public
 const getProducts = async (req, res, next) => {
     try {
-        const { type, category, search, business } = req.query;
+        const { category, type, search, businessId, minPrice, maxPrice, sort } = req.query;
+        const page = parseInt(req.query.page) || 1;
+        const limit = parseInt(req.query.limit) || 12;
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
-            const products = demoStore.getProducts({ type, category, search, business });
+            let products = demoStore.getProducts({ category, search, businessId, type });
+            const totalCount = products.length;
+            const startIndex = (page - 1) * limit;
+            const paginated = products.slice(startIndex, startIndex + limit);
+
             return res.status(200).json({
-                count: products.length,
-                products
+                count: paginated.length,
+                totalCount,
+                page,
+                pages: Math.ceil(totalCount / limit) || 1,
+                products: paginated
             });
         }
 
-        // ── MONGODB MODE ───────────────────────────────────────
         const query = {};
+
+        if (category && category !== "All" && category.trim() !== "") {
+            query.category = category.trim();
+        }
 
         if (type && ["product", "service"].includes(type.toLowerCase())) {
             query.type = type.toLowerCase();
         }
 
-        if (category && category !== "All") {
-            query.category = category;
+        if (businessId) {
+            query.business = businessId;
         }
 
-        if (business) {
-            if (!mongoose.Types.ObjectId.isValid(business)) {
-                return res.status(400).json({ message: "Invalid business ID format" });
-            }
-            query.business = business;
+        if (minPrice !== undefined || maxPrice !== undefined) {
+            query.price = {};
+            if (minPrice !== undefined && !isNaN(minPrice)) query.price.$gte = Number(minPrice);
+            if (maxPrice !== undefined && !isNaN(maxPrice)) query.price.$lte = Number(maxPrice);
         }
 
         if (search && search.trim() !== "") {
-            const regex = new RegExp(search.trim(), "i");
-            query.$or = [{ name: regex }, { description: regex }];
+            const q = search.trim();
+            query.$or = [
+                { name: { $regex: q, $options: "i" } },
+                { description: { $regex: q, $options: "i" } }
+            ];
         }
 
+        let sortOption = { createdAt: -1 };
+        if (sort === "price-low") sortOption = { price: 1 };
+        if (sort === "price-high") sortOption = { price: -1 };
+        if (sort === "name") sortOption = { name: 1 };
+
+        const totalCount = await Product.countDocuments(query);
         const products = await Product.find(query)
-            .populate("business", "name category address phone email")
-            .sort({ createdAt: -1 });
+            .populate("business", "name category address city phone image")
+            .sort(sortOption)
+            .skip((page - 1) * limit)
+            .limit(limit);
 
         return res.status(200).json({
             count: products.length,
+            totalCount,
+            page,
+            pages: Math.ceil(totalCount / limit) || 1,
             products
         });
     } catch (error) {
@@ -64,81 +88,43 @@ const getProductById = async (req, res, next) => {
     try {
         const { id } = req.params;
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
             const product = demoStore.getProductById(id);
             if (!product) {
-                return res.status(404).json({ message: "Product or service not found" });
+                return res.status(404).json({ message: "Product not found" });
             }
-            return res.status(200).json({ product });
+            return res.status(200).json(product);
         }
 
-        // ── MONGODB MODE ───────────────────────────────────────
-        if (!mongoose.Types.ObjectId.isValid(id)) {
-            return res.status(400).json({ message: "Invalid product ID format" });
-        }
-
-        const product = await Product.findById(id).populate(
-            "business",
-            "name category address phone email owner"
-        );
-
+        const product = await Product.findById(id).populate("business", "name category address city phone image owner");
         if (!product) {
-            return res.status(404).json({ message: "Product or service not found" });
+            return res.status(404).json({ message: "Product not found" });
         }
 
-        return res.status(200).json({ product });
+        return res.status(200).json(product);
     } catch (error) {
         next(error);
     }
 };
 
-// @desc    Get all products/services of a specific business
+// @desc    Get all products for a specific business
 // @route   GET /api/businesses/:businessId/products
 // @access  Public
 const getBusinessProducts = async (req, res, next) => {
     try {
         const { businessId } = req.params;
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
-            const business = demoStore.getBusinessById(businessId);
-            if (!business) {
-                return res.status(404).json({ message: "Business not found" });
-            }
-
-            const products = demoStore.getBusinessProducts(businessId);
+            const products = demoStore.getProducts({ businessId });
             return res.status(200).json({
                 count: products.length,
-                business: {
-                    _id: business._id,
-                    id: business.id || business._id,
-                    name: business.name,
-                    category: business.category
-                },
                 products
             });
         }
 
-        // ── MONGODB MODE ───────────────────────────────────────
-        if (!mongoose.Types.ObjectId.isValid(businessId)) {
-            return res.status(400).json({ message: "Invalid business ID format" });
-        }
-
-        const business = await Business.findById(businessId);
-        if (!business) {
-            return res.status(404).json({ message: "Business not found" });
-        }
-
-        const products = await Product.find({ business: businessId }).sort({ createdAt: -1 });
-
+        const products = await Product.findByBusiness(businessId);
         return res.status(200).json({
             count: products.length,
-            business: {
-                _id: business._id,
-                name: business.name,
-                category: business.category
-            },
             products
         });
     } catch (error) {
@@ -148,97 +134,65 @@ const getBusinessProducts = async (req, res, next) => {
 
 // @desc    Create a product or service
 // @route   POST /api/products
-// @access  Private (seller/admin only)
+// @access  Private (seller/admin)
 const createProduct = async (req, res, next) => {
     try {
-        const { name, description, price, category, type, business, image } = req.body;
+        const { name, description, price, category, type, image, business } = req.body;
 
         if (!name || !description || price === undefined || !category || !business) {
             return res.status(400).json({
-                message: "Please provide name, description, price, category, and business ID"
+                message: "Please provide: name, description, price, category, and business ID"
             });
         }
 
-        if (isNaN(price) || Number(price) < 0) {
-            return res.status(400).json({
-                message: "Price must be a non-negative number"
-            });
+        if (Number(price) < 0) {
+            return res.status(400).json({ message: "Price cannot be negative" });
         }
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
-            const businessDoc = demoStore.getBusinessById(business);
-            if (!businessDoc) {
-                return res.status(404).json({ message: "Associated business not found" });
-            }
-
-            const ownerId = businessDoc.owner ? (businessDoc.owner._id || businessDoc.owner).toString() : "";
-            if (ownerId !== req.user.userId && req.user.role !== "admin") {
-                return res.status(403).json({
-                    message: "Not authorized. You can only add products/services to your own business."
-                });
-            }
-
-            const productType = type && ["service", "product"].includes(type.toLowerCase())
-                ? type.toLowerCase()
-                : "product";
-
-            const product = demoStore.createProduct({
-                name,
-                description,
-                price,
-                category,
-                type: productType,
-                business,
-                image
+            const newProduct = demoStore.createProduct({
+                name: name.trim(),
+                description: description.trim(),
+                price: Number(price),
+                category: category.trim(),
+                type: type || "product",
+                image: image || "",
+                business
             });
-
             return res.status(201).json({
-                message: "Product/Service created successfully",
-                product
+                message: "Product created successfully",
+                product: newProduct
             });
         }
 
-        // ── MONGODB MODE ───────────────────────────────────────
-        if (!mongoose.Types.ObjectId.isValid(business)) {
-            return res.status(400).json({ message: "Invalid business ID format" });
+        // Verify the business exists and user is owner or admin
+        const targetBusiness = await Business.findById(business);
+        if (!targetBusiness) {
+            return res.status(404).json({ message: "Referenced business does not exist" });
         }
 
-        const businessDoc = await Business.findById(business);
-        if (!businessDoc) {
-            return res.status(404).json({ message: "Associated business not found" });
-        }
-
-        if (businessDoc.owner.toString() !== req.user.userId && req.user.role !== "admin") {
+        if (targetBusiness.owner.toString() !== req.user.userId.toString() && req.user.role !== "admin") {
             return res.status(403).json({
-                message: "Not authorized. You can only add products/services to your own business."
+                message: "Access denied. You can only add products to businesses you own."
             });
         }
-
-        const productType = type && ["service", "product"].includes(type.toLowerCase())
-            ? type.toLowerCase()
-            : "product";
 
         const product = new Product({
             name: name.trim(),
             description: description.trim(),
             price: Number(price),
             category: category.trim(),
-            type: productType,
-            business,
-            image: image && image.trim() !== "" ? image.trim() : ""
+            type: type && ["product", "service"].includes(type.toLowerCase()) ? type.toLowerCase() : "product",
+            image: image || "",
+            business
         });
 
         await product.save();
-
-        const populated = await Product.findById(product._id).populate(
-            "business",
-            "name category address"
-        );
+        await product.populate("business", "name category address city");
 
         return res.status(201).json({
-            message: "Product/Service created successfully",
-            product: populated
+            message: "Product created successfully",
+            product
         });
     } catch (error) {
         next(error);
@@ -247,90 +201,54 @@ const createProduct = async (req, res, next) => {
 
 // @desc    Update a product or service
 // @route   PUT /api/products/:id
-// @access  Private (seller/admin only)
+// @access  Private (seller/admin)
 const updateProduct = async (req, res, next) => {
     try {
         const { id } = req.params;
+        const { name, description, price, category, type, image } = req.body;
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
-            const product = demoStore.getProductById(id);
-            if (!product) {
-                return res.status(404).json({ message: "Product or service not found" });
+            const updated = demoStore.updateProduct(id, req.body, req.user);
+            if (!updated) {
+                return res.status(404).json({ message: "Product not found or unauthorized" });
             }
-
-            const bizId = product.business ? (product.business._id || product.business) : "";
-            const biz = demoStore.getBusinessById(bizId);
-            const ownerId = biz && biz.owner ? (biz.owner._id || biz.owner).toString() : "";
-
-            if (ownerId !== req.user.userId && req.user.role !== "admin") {
-                return res.status(403).json({
-                    message: "Not authorized. You do not own the business this product belongs to."
-                });
-            }
-
-            const { name, description, price, category, type, image } = req.body;
-            const updates = {};
-            if (name) updates.name = name.trim();
-            if (description) updates.description = description.trim();
-            if (price !== undefined) {
-                if (isNaN(price) || Number(price) < 0) {
-                    return res.status(400).json({ message: "Price must be a non-negative number" });
-                }
-                updates.price = Number(price);
-            }
-            if (category) updates.category = category.trim();
-            if (type && ["product", "service"].includes(type.toLowerCase())) {
-                updates.type = type.toLowerCase();
-            }
-            if (image !== undefined) updates.image = image.trim();
-
-            const updated = demoStore.updateProduct(id, updates);
             return res.status(200).json({
-                message: "Product/Service updated successfully",
+                message: "Product updated successfully",
                 product: updated
             });
         }
 
-        // ── MONGODB MODE ───────────────────────────────────────
-        if (!mongoose.Types.ObjectId.isValid(id)) {
-            return res.status(400).json({ message: "Invalid product ID format" });
-        }
-
         const product = await Product.findById(id).populate("business");
         if (!product) {
-            return res.status(404).json({ message: "Product or service not found" });
+            return res.status(404).json({ message: "Product not found" });
         }
 
+        // Verify ownership: seller must own the parent business (or be admin)
         if (
-            product.business.owner.toString() !== req.user.userId &&
+            product.business &&
+            product.business.owner &&
+            product.business.owner.toString() !== req.user.userId.toString() &&
             req.user.role !== "admin"
         ) {
             return res.status(403).json({
-                message: "Not authorized. You do not own the business this product belongs to."
+                message: "Access denied. You can only update products belonging to your businesses."
             });
         }
-
-        const { name, description, price, category, type, image } = req.body;
 
         if (name) product.name = name.trim();
         if (description) product.description = description.trim();
         if (price !== undefined) {
-            if (isNaN(price) || Number(price) < 0) {
-                return res.status(400).json({ message: "Price must be a non-negative number" });
-            }
+            if (Number(price) < 0) return res.status(400).json({ message: "Price cannot be negative" });
             product.price = Number(price);
         }
         if (category) product.category = category.trim();
-        if (type && ["product", "service"].includes(type.toLowerCase())) {
-            product.type = type.toLowerCase();
-        }
-        if (image !== undefined) product.image = image.trim();
+        if (type && ["product", "service"].includes(type.toLowerCase())) product.type = type.toLowerCase();
+        if (image !== undefined) product.image = image;
 
         await product.save();
 
         return res.status(200).json({
-            message: "Product/Service updated successfully",
+            message: "Product updated successfully",
             product
         });
     } catch (error) {
@@ -340,58 +258,38 @@ const updateProduct = async (req, res, next) => {
 
 // @desc    Delete a product or service
 // @route   DELETE /api/products/:id
-// @access  Private (seller/admin only)
+// @access  Private (seller/admin)
 const deleteProduct = async (req, res, next) => {
     try {
         const { id } = req.params;
 
-        // ── IN-MEMORY DEMO MODE ────────────────────────────────
         if (!isDbConnected()) {
-            const product = demoStore.getProductById(id);
-            if (!product) {
-                return res.status(404).json({ message: "Product or service not found" });
+            const success = demoStore.deleteProduct(id, req.user);
+            if (!success) {
+                return res.status(404).json({ message: "Product not found or unauthorized" });
             }
-
-            const bizId = product.business ? (product.business._id || product.business) : "";
-            const biz = demoStore.getBusinessById(bizId);
-            const ownerId = biz && biz.owner ? (biz.owner._id || biz.owner).toString() : "";
-
-            if (ownerId !== req.user.userId && req.user.role !== "admin") {
-                return res.status(403).json({
-                    message: "Not authorized. You do not own the business this product belongs to."
-                });
-            }
-
-            demoStore.deleteProduct(id);
-            return res.status(200).json({
-                message: "Product/Service deleted successfully"
-            });
-        }
-
-        // ── MONGODB MODE ───────────────────────────────────────
-        if (!mongoose.Types.ObjectId.isValid(id)) {
-            return res.status(400).json({ message: "Invalid product ID format" });
+            return res.status(200).json({ message: "Product deleted successfully" });
         }
 
         const product = await Product.findById(id).populate("business");
         if (!product) {
-            return res.status(404).json({ message: "Product or service not found" });
+            return res.status(404).json({ message: "Product not found" });
         }
 
         if (
-            product.business.owner.toString() !== req.user.userId &&
+            product.business &&
+            product.business.owner &&
+            product.business.owner.toString() !== req.user.userId.toString() &&
             req.user.role !== "admin"
         ) {
             return res.status(403).json({
-                message: "Not authorized. You do not own the business this product belongs to."
+                message: "Access denied. You can only delete products belonging to your businesses."
             });
         }
 
         await Product.findByIdAndDelete(id);
 
-        return res.status(200).json({
-            message: "Product/Service deleted successfully"
-        });
+        return res.status(200).json({ message: "Product deleted successfully" });
     } catch (error) {
         next(error);
     }
