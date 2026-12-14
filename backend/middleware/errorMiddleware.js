@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const logger = require("../config/logger");
 
 // Middleware to verify database connection; allows in-memory demo mode when MongoDB is not connected
 const checkDbConnected = (req, res, next) => {
@@ -50,9 +51,10 @@ const errorHandler = (err, req, res, next) => {
         message = "Session expired. Please log in again.";
     }
 
+    logger.error("api.error", { method: req.method, endpoint: req.originalUrl?.split("?")[0], statusCode, message });
     res.status(statusCode).json({
         message,
-        stack: process.env.NODE_ENV === "production" ? undefined : err.stack
+        ...(process.env.NODE_ENV === "production" ? {} : { stack: err.stack })
     });
 };
 

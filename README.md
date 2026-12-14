@@ -116,7 +116,7 @@ The backend comes pre-configured with a `.env` file (and `.env.example` template
 ```env
 PORT=5000
 MONGODB_URI=mongodb://127.0.0.1:27017/localbizconnect
-JWT_SECRET=localbizconnect_super_secure_jwt_secret_key_2026
+JWT_SECRET=replace-with-a-long-random-secret
 FRONTEND_URL=http://localhost:5173
 NODE_ENV=development
 ```
@@ -302,6 +302,12 @@ All demo accounts are pre-seeded and ready for immediate login:
 ## 🧪 Automated Integration Testing (ST2 / CE-2)
 
 The project includes an automated integration test suite that tests the application against an isolated MongoDB database (`localbizconnect_test`).
+
+## Docker and production deployment
+
+Docker Compose provides frontend/Nginx, Express backend, MongoDB, and Redis. Copy root `.env.example` to `.env`, set a strong `JWT_SECRET`, then run `docker compose up --build`. Open `http://localhost:5173`; backend health is available at `http://localhost:5000/api/health`. Inspect with `docker compose ps` and `docker compose logs -f`; stop with `docker compose down` (without `-v`, preserving all volumes). MongoDB uses the separate `localbizconnect_docker` database; Compose does not mount local MongoDB files.
+
+For production, host `frontend` as a Vite static site (build `npm run build`, output `dist`) and set `VITE_API_URL` to the HTTPS backend `/api` URL. Host `backend` as a Node service (install `npm ci`, start `npm start`, health `/api/health`). Configure Atlas `MONGODB_URI`, managed Redis `REDIS_URL`, a strong `JWT_SECRET`, and exact frontend origins in `FRONTEND_URL`/`FRONTEND_URLS`. Use HTTPS, store secrets in the host secret manager, and use durable shared object storage for uploads when running multiple backend instances. See `IMPLEMENTATION_GUIDE.md` for details and troubleshooting.
 
 ### Run the Integration Tests
 ```powershell

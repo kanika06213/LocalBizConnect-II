@@ -6,14 +6,19 @@ const Business = require("../models/Business");
 const Product = require("../models/Product");
 const Review = require("../models/Review");
 const demoStore = require("../data/demoStore");
+const { publish } = require("../events/eventBus");
+const events = require("../events/eventNames");
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 
 // Helper to generate signed JWT (password is NEVER included)
 const generateToken = (userId, role) => {
+    if (!process.env.JWT_SECRET) {
+        throw new Error("JWT_SECRET is not configured");
+    }
     return jwt.sign(
         { userId, role },
-        process.env.JWT_SECRET || "fallback_jwt_secret_key",
+        process.env.JWT_SECRET,
         { expiresIn: "7d" }
     );
 };
@@ -121,6 +126,7 @@ const registerUser = async (req, res, next) => {
         });
 
         await user.save();
+        publish(events.USER_REGISTERED, { id: user.id, role: user.role });
 
         const token = generateToken(user._id, user.role);
 

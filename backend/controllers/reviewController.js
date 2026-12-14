@@ -2,6 +2,8 @@ const mongoose = require("mongoose");
 const Review = require("../models/Review");
 const Business = require("../models/Business");
 const demoStore = require("../data/demoStore");
+const { publish } = require("../events/eventBus");
+const events = require("../events/eventNames");
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 
@@ -136,6 +138,7 @@ const createReview = async (req, res, next) => {
                 comment: comment.trim()
             });
             await review.save();
+            publish(events.REVIEW_CREATED, { id: review.id, businessId });
             statusCode = 201;
             msg = "Review submitted successfully";
         }

@@ -2,6 +2,9 @@ const mongoose = require("mongoose");
 const Product = require("../models/Product");
 const Business = require("../models/Business");
 const demoStore = require("../data/demoStore");
+const productService = require("../services/productService");
+const { publish } = require("../events/eventBus");
+const events = require("../events/eventNames");
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 
@@ -62,20 +65,24 @@ const getProducts = async (req, res, next) => {
         if (sort === "price-high") sortOption = { price: -1 };
         if (sort === "name") sortOption = { name: 1 };
 
+        const cacheKey = JSON.stringify({ query, sort, page, limit });
+        const payload = await productService.cached(cacheKey, async () => {
         const totalCount = await Product.countDocuments(query);
-        const products = await Product.find(query)
+        const products = await productService.list(query)
             .populate("business", "name category address city phone image")
             .sort(sortOption)
             .skip((page - 1) * limit)
             .limit(limit);
 
-        return res.status(200).json({
+        return {
             count: products.length,
             totalCount,
             page,
             pages: Math.ceil(totalCount / limit) || 1,
             products
+        };
         });
+        return res.status(200).json(payload);
     } catch (error) {
         next(error);
     }
@@ -189,6 +196,8 @@ const createProduct = async (req, res, next) => {
 
         await product.save();
         await product.populate("business", "name category address city");
+        await productService.invalidate();
+        publish(events.PRODUCT_CREATED, { id: product.id });
 
         return res.status(201).json({
             message: "Product created successfully",
@@ -246,6 +255,8 @@ const updateProduct = async (req, res, next) => {
         if (image !== undefined) product.image = image;
 
         await product.save();
+        await productService.invalidate();
+        publish(events.PRODUCT_UPDATED, { id: product.id });
 
         return res.status(200).json({
             message: "Product updated successfully",
@@ -288,6 +299,8 @@ const deleteProduct = async (req, res, next) => {
         }
 
         await Product.findByIdAndDelete(id);
+        await productService.invalidate();
+        publish(events.PRODUCT_DELETED, { id });
 
         return res.status(200).json({ message: "Product deleted successfully" });
     } catch (error) {

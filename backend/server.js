@@ -14,8 +14,14 @@ const express = require("express");
 const cors = require("cors");
 const connectDB = require("./config/db");
 const { notFound, errorHandler } = require("./middleware/errorMiddleware");
+const logger = require("./config/logger");
+const requestLogger = require("./middleware/requestLogger");
+const apiRateLimit = require("./middleware/apiRateLimit");
+require("./services/notificationService");
 
 const app = express();
+app.use(requestLogger);
+app.use("/api", apiRateLimit);
 
 // ── Enable CORS for frontend support ─────────────────────────
 const allowedOrigins = [
@@ -25,15 +31,21 @@ const allowedOrigins = [
     "http://127.0.0.1:5000",
     "http://localhost:3000"
 ];
+const productionOrigins = (process.env.FRONTEND_URLS || process.env.FRONTEND_URL || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
 
 app.use(
     cors({
         origin: (origin, callback) => {
             // Allow requests with no origin (like mobile apps, curl, Postman)
-            if (!origin || allowedOrigins.includes(origin) || process.env.NODE_ENV !== "production") {
+            if (!origin || (process.env.NODE_ENV === "production"
+                ? productionOrigins.includes(origin)
+                : allowedOrigins.includes(origin) || process.env.NODE_ENV !== "production")) {
                 return callback(null, true);
             }
-            return callback(null, true);
+            return callback(new Error("Origin is not allowed by CORS"));
         },
         credentials: true,
         methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -123,15 +135,27 @@ const startServer = async () => {
 
     if (process.env.NODE_ENV !== "test") {
         server = app.listen(PORT, () => {
-            console.log(`\n=======================================================`);
-            console.log(`🚀 LocalBizConnect-II Server running on port ${PORT}`);
-            console.log(`🔌 API URL:      http://localhost:${PORT}/api`);
-            console.log(`💻 Frontend App: http://localhost:${PORT}`);
-            console.log(`=======================================================\n`);
+            logger.info("application.started", { port: PORT, environment: process.env.NODE_ENV || "development" });
         });
     }
 };
 
-startServer();
+startServer().catch((error) => {
+    logger.error("application.startup_failed", { message: error.message });
+    process.exitCode = 1;
+});
+
+process.on("uncaughtException", (error) => {
+    logger.error("process.uncaught_exception", { message: error.message, stack: error.stack });
+    process.exit(1);
+});
+
+process.on("unhandledRejection", (reason) => {
+    logger.error("process.unhandled_rejection", { message: reason instanceof Error ? reason.message : String(reason) });
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => logger.info("application.shutdown_requested", { signal }));
+}
 
 module.exports = { app, server };

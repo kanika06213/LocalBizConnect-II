@@ -3,6 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const net = require("net");
 const { spawn } = require("child_process");
+const logger = require("./logger");
 
 // Ensure .env is loaded regardless of current working directory
 try {
@@ -114,25 +115,25 @@ const connectDB = async () => {
     }
 
     try {
-        console.log(`📡 Connecting to MongoDB at ${connectionUri.replace(/\/\/([^:]+):([^@]+)@/, "//$1:****@")}...`);
+        logger.info("mongodb.connecting", { host: new URL(connectionUri).host, database: new URL(connectionUri).pathname.slice(1) });
 
         const conn = await mongoose.connect(connectionUri, {
             serverSelectionTimeoutMS: 5000 // fail fast if server not running
         });
 
-        console.log(`✅ [MongoDB Connected] Host: ${conn.connection.host}, Database: ${conn.connection.name}`);
+        logger.info("mongodb.connected", { host: conn.connection.host, database: conn.connection.name });
 
         // Register lifecycle event listeners
         mongoose.connection.on("error", (err) => {
-            console.error(`❌ [MongoDB Error] ${err.message}`);
+            logger.error("mongodb.error", { message: err.message });
         });
 
         mongoose.connection.on("disconnected", () => {
-            console.warn("⚠️  [MongoDB Disconnected] Lost connection to database.");
+            logger.warn("mongodb.disconnected");
         });
 
         mongoose.connection.on("reconnected", () => {
-            console.log("🔄 [MongoDB Reconnected] Reconnected to database.");
+            logger.info("mongodb.reconnected");
         });
 
         // Graceful process shutdown handling
@@ -153,8 +154,11 @@ const connectDB = async () => {
 
         return conn;
     } catch (error) {
-        console.error(`❌ [MongoDB Connection Failed] ${error.message}`);
-        console.error(`💡 Tip: If MongoDB is not running, run: .\\start-mongo.bat`);
+        logger.error("mongodb.connection_failed", { message: error.message });
+        logger.info("mongodb.help", { instruction: "If MongoDB is not running, run start-mongo.bat" });
+        if (process.env.NODE_ENV === "production") {
+            throw new Error("MongoDB connection is required in production");
+        }
         return null;
     }
 };

@@ -1,4 +1,5 @@
 const jwt = require("jsonwebtoken");
+const logger = require("../config/logger");
 
 // ─────────────────────────────────────────────────────────────
 // Authentication Middleware
@@ -15,6 +16,7 @@ const protect = (req, res, next) => {
 
     // 1. Check that Authorization header is present and well-formed
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        logger.warn("auth.missing_token", { method: req.method, endpoint: req.originalUrl?.split("?")[0] });
         return res.status(401).json({
             message: "Not authorized. No token provided."
         });
@@ -24,7 +26,11 @@ const protect = (req, res, next) => {
     const token = authHeader.split(" ")[1];
 
     try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET || "fallback_jwt_secret_key");
+        const secret = process.env.JWT_SECRET;
+        if (!secret) {
+            return res.status(500).json({ message: "Authentication is not configured." });
+        }
+        const decoded = jwt.verify(token, secret);
 
         // 4. Attach decoded user info to req so downstream handlers can use it
         //    Payload shape: { userId, role }
@@ -33,6 +39,7 @@ const protect = (req, res, next) => {
         // 5. Pass control to the next middleware / route handler
         next();
     } catch (error) {
+        logger.warn("auth.invalid_token", { method: req.method, endpoint: req.originalUrl?.split("?")[0] });
         // Covers: expired tokens, tampered tokens, invalid signatures
         return res.status(401).json({
             message: "Not authorized. Token is invalid or expired."

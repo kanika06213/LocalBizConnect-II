@@ -3,6 +3,9 @@ const Business = require("../models/Business");
 const Product = require("../models/Product");
 const Review = require("../models/Review");
 const demoStore = require("../data/demoStore");
+const businessService = require("../services/businessService");
+const { publish } = require("../events/eventBus");
+const events = require("../events/eventNames");
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 
@@ -89,8 +92,10 @@ const getBusinesses = async (req, res, next) => {
         if (sort === "name") sortOption = { name: 1 };
         if (sort === "oldest") sortOption = { createdAt: 1 };
 
+        const cacheKey = JSON.stringify({ query, sort, page, limit });
+        const payload = await businessService.cached(cacheKey, async () => {
         const totalCount = await Business.countDocuments(query);
-        const businesses = await Business.find(query)
+        const businesses = await businessService.list(query)
             .populate("owner", "name email phone")
             .sort(sortOption)
             .skip((page - 1) * limit)
@@ -112,13 +117,15 @@ const getBusinesses = async (req, res, next) => {
             businessesWithStats.sort((a, b) => (b.averageRating || 0) - (a.averageRating || 0));
         }
 
-        return res.status(200).json({
+        return {
             count: businessesWithStats.length,
             totalCount,
             page,
             pages: Math.ceil(totalCount / limit) || 1,
             businesses: businessesWithStats
+        };
         });
+        return res.status(200).json(payload);
     } catch (error) {
         next(error);
     }
@@ -265,6 +272,8 @@ const createBusiness = async (req, res, next) => {
 
         await business.save();
         await business.populate("owner", "name email phone");
+        await businessService.invalidate();
+        publish(events.BUSINESS_CREATED, { id: business.id });
 
         return res.status(201).json({
             message: "Business created successfully",
@@ -318,6 +327,8 @@ const updateBusiness = async (req, res, next) => {
 
         await business.save();
         await business.populate("owner", "name email phone");
+        await businessService.invalidate();
+        publish(events.BUSINESS_UPDATED, { id: business.id });
 
         return res.status(200).json({
             message: "Business updated successfully",
@@ -361,6 +372,8 @@ const deleteBusiness = async (req, res, next) => {
             Product.deleteMany({ business: id }),
             Review.deleteMany({ business: id })
         ]);
+        await businessService.invalidate();
+        publish(events.BUSINESS_DELETED, { id });
 
         return res.status(200).json({ message: "Business and related data deleted successfully" });
     } catch (error) {
