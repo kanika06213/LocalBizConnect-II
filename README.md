@@ -305,6 +305,8 @@ The project includes an automated integration test suite that tests the applicat
 
 ## Docker and production deployment
 
+For frontend-only GitHub Pages, configure repository Settings → Pages to use GitHub Actions. The deployment workflow serves the SPA at `https://kanika06213.github.io/LocalBizConnect-II/`. Set the Actions variable `VITE_API_URL` to a separately hosted HTTPS API ending in `/api` and allow `https://kanika06213.github.io` in backend CORS. GitHub Pages cannot host the Express API, MongoDB, or Redis; without a hosted API, data operations are unavailable.
+
 Docker Compose provides frontend/Nginx, Express backend, MongoDB, and Redis. Copy root `.env.example` to `.env`, set a strong `JWT_SECRET`, then run `docker compose up --build`. Open `http://localhost:5173`; backend health is available at `http://localhost:5000/api/health`. Inspect with `docker compose ps` and `docker compose logs -f`; stop with `docker compose down` (without `-v`, preserving all volumes). MongoDB uses the separate `localbizconnect_docker` database; Compose does not mount local MongoDB files.
 
 For production, host `frontend` as a Vite static site (build `npm run build`, output `dist`) and set `VITE_API_URL` to the HTTPS backend `/api` URL. Host `backend` as a Node service (install `npm ci`, start `npm start`, health `/api/health`). Configure Atlas `MONGODB_URI`, managed Redis `REDIS_URL`, a strong `JWT_SECRET`, and exact frontend origins in `FRONTEND_URL`/`FRONTEND_URLS`. Use HTTPS, store secrets in the host secret manager, and use durable shared object storage for uploads when running multiple backend instances. See `IMPLEMENTATION_GUIDE.md` for details and troubleshooting.

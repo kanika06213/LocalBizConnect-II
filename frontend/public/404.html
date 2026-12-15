@@ -1,0 +1,14 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <script>
+      const base = "/LocalBizConnect-II/";
+      const path = window.location.pathname.startsWith(base)
+        ? window.location.pathname.slice(base.length)
+        : "";
+      window.location.replace(base + "?p=" + encodeURIComponent(path + window.location.search + window.location.hash));
+    </script>
+  </head>
+  <body></body>
+</html>

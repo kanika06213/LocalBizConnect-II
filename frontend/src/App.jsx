@@ -19,7 +19,7 @@ import { NotFoundPage } from "./pages/NotFoundPage";
 export function App() {
   return (
     <AuthProvider>
-      <Router>
+      <Router basename={import.meta.env.BASE_URL}>
         <div className="min-h-screen flex flex-col bg-slate-50 text-slate-800">
           <Navbar />
           <main className="flex-1">

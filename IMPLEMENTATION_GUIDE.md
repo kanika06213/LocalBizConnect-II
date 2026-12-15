@@ -33,6 +33,10 @@ For Vercel frontend hosting, set the project root to `frontend`, build command `
 
 Common issues: `JWT_SECRET` missing stops auth/startup expectations; CORS mismatch blocks browser requests; incorrect `VITE_API_URL` sends API traffic to frontend static hosting; Atlas IP allowlist/DNS errors prevent DB connection; managed Redis may require `rediss://`; host-assigned `PORT` must be honored; ephemeral filesystems lose uploads; HTTPS frontend calling HTTP API triggers mixed-content blocking.
 
+### GitHub Pages frontend
+
+The Pages workflow builds the SPA with `/LocalBizConnect-II/` as its Vite base and deploys on pushes to `main`. In repository Settings → Pages, set the source to GitHub Actions. If an API is hosted separately, add the repository Actions variable `VITE_API_URL` with its HTTPS base ending in `/api` and allow the Pages origin `https://kanika06213.github.io` in backend production CORS. Pages serves only static frontend assets; it does not host Express, MongoDB or Redis. Without that variable and a deployed API, pages and UI render but data operations cannot reach the backend. Review the `Deploy frontend to GitHub Pages` workflow run for the resulting Pages URL/status.
+
 ## Limitations
 
 The current service modules are lightweight; some business logic remains in controllers. In-memory events are best effort, not an outbox. Redis invalidation is bounded by TTL during outages. Docker/Compose and Actions should be validated in an environment with those tools available before relying on them operationally.
